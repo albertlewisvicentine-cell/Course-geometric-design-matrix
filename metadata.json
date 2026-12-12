@@ -1,0 +1,6 @@
+{
+  "name": "Spillway Skate Lab",
+  "description": "Interactive 3D skateboard course and physics simulator mapped from a 1:50 flood-channel and spillway geometry model.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
