@@ -22,17 +22,17 @@ export function BlueprintDrawer({
   return (
     <div
       role="dialog"
-      aria-label="47ft x 120ft Half-Pipe and Bowl Blueprint Diagram"
+      aria-label={`${COURSE_SPEC.widthFt}ft x ${COURSE_SPEC.totalLengthFt}ft Half-Pipe and Bowl Blueprint Diagram`}
       className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/75"
     >
       <div className="w-full max-w-4xl rounded-xl border border-cyan-400/25 bg-[#071828] text-slate-100 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-cyan-400/20">
           <div>
             <h2 className="font-display text-lg font-semibold text-white">
-              3D Spatial Coordinate Matrix Blueprint (45 ft × 120 ft)
+              3D Spatial Coordinate Matrix Blueprint ({COURSE_SPEC.widthFt} ft × {COURSE_SPEC.totalLengthFt} ft)
             </h2>
             <p className="text-xs text-cyan-200/75 mt-0.5">
-              Footprint: {COURSE_SPEC.widthM.toFixed(2)} m × {COURSE_SPEC.totalLengthM.toFixed(2)} m · Bowl Depth: 10 ft (3.05 m) · Half-Pipe Height: 20 ft (6.10 m)
+              Footprint: {COURSE_SPEC.widthM.toFixed(2)} m × {COURSE_SPEC.totalLengthM.toFixed(2)} m · Bowl Depth: {COURSE_SPEC.bowlDepthFt} ft ({COURSE_SPEC.lowLipZ.toFixed(2)} m) · Half-Pipe Height: {COURSE_SPEC.pipeHeightFt} ft ({(COURSE_SPEC.highLipZ - COURSE_SPEC.lowLipZ).toFixed(2)} m)
             </p>
           </div>
           <button
@@ -58,10 +58,10 @@ export function BlueprintDrawer({
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-slate-900 to-slate-950">
                 <p className="font-display text-base font-semibold text-slate-200">
-                  45 ft × 120 ft Half-Pipe &amp; Bowl Blueprint
+                  {COURSE_SPEC.widthFt} ft × {COURSE_SPEC.totalLengthFt} ft Half-Pipe &amp; Bowl Blueprint
                 </p>
                 <p className="text-xs text-slate-400 mt-1 max-w-md">
-                  Nodes N1–N10 mapped to the 10 ft deep sunken bowl basin and 20 ft tall U-channel half-pipe.
+                  Nodes N1–N10 mapped to the {COURSE_SPEC.bowlDepthFt} ft deep sunken bowl basin and {COURSE_SPEC.pipeHeightFt} ft tall U-channel half-pipe.
                 </p>
               </div>
             )}
@@ -98,18 +98,18 @@ export function BlueprintDrawer({
             </div>
 
             <div className="p-4 rounded-lg bg-[#081d30] border border-cyan-400/20 space-y-1.5">
-              <div className="font-medium text-cyan-200">Upper Half-Pipe (45 × 60 × 20 ft)</div>
-              <div className="font-mono-tabular text-slate-100">Trough 3.05 m · Lip 9.14 m</div>
+              <div className="font-medium text-cyan-200">Upper Half-Pipe ({COURSE_SPEC.widthFt} × {COURSE_SPEC.sectionLengthFt} × {COURSE_SPEC.pipeHeightFt} ft)</div>
+              <div className="font-mono-tabular text-slate-100">Trough {COURSE_SPEC.lowLipZ.toFixed(2)} m · Lip {COURSE_SPEC.highLipZ.toFixed(2)} m</div>
               <p className="text-slate-300">
-                20 ft vertical walls accelerate riders across the trough for automatic vert airtime off both coping lips.
+                {COURSE_SPEC.pipeHeightFt} ft vertical walls accelerate riders across the trough for automatic vert airtime off both coping lips.
               </p>
             </div>
 
             <div className="p-4 rounded-lg bg-[#081d30] border border-cyan-400/20 space-y-1.5">
-              <div className="font-medium text-cyan-200">Lower Bowl (45 × 60 × 10 ft deep)</div>
-              <div className="font-mono-tabular text-slate-100">Depth 3.05 m · Skater 5.7 ft</div>
+              <div className="font-medium text-cyan-200">Lower Bowl ({COURSE_SPEC.widthFt} × {COURSE_SPEC.sectionLengthFt} × {COURSE_SPEC.bowlDepthFt} ft deep)</div>
+              <div className="font-mono-tabular text-slate-100">Depth {COURSE_SPEC.lowLipZ.toFixed(2)} m · Skater 5.7 ft</div>
               <p className="text-slate-300">
-                Drop 10 ft over N5 into the sunken bowl and carve curved radial corners to launch off the steel coping.
+                Drop {COURSE_SPEC.bowlDepthFt} ft over N5 into the sunken bowl and carve curved radial corners to launch off the steel coping.
               </p>
             </div>
           </div>

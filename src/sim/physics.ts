@@ -5,7 +5,15 @@ import {
   SURFACE_FRICTION,
   SurfaceType,
 } from './courseData';
-import { CourseTerrain, diagramToThree } from './terrain';
+import { TerrainSample, diagramToThree, evalBowlSDF } from './terrain';
+import { SNAKE_SPEC, getSnakeCenterX } from './snakeRunTerrain';
+import { findNearestSuspendedRail, SuspendedRail } from './rails';
+
+export interface TerrainLike {
+  slopeMode: string;
+  isSnakeRun?: boolean;
+  sampleAt: (x: number, y: number) => TerrainSample;
+}
 
 export type SpawnId = 'Pipe' | 'Bowl' | 'Ledge';
 
@@ -14,8 +22,10 @@ export interface SkaterInput {
   brake: boolean;
   left: boolean;
   right: boolean;
-  indieGrabHeld: boolean;
+  spin180Pressed?: boolean;
   spin360Pressed?: boolean;
+  spin540Pressed?: boolean;
+  frontFlipPressed?: boolean;
   grindHeld: boolean;
 }
 
@@ -37,7 +47,8 @@ export interface PhysicsTelemetry {
   tangentialAccelMs2: number;
   grounded: boolean;
   grinding: boolean;
-  indieGrabbing: boolean;
+  grindingRail: string | null;
+  verticalAir: boolean;
   pedaling: boolean;
   onHighDeck: boolean;
   inTunnel: boolean;
@@ -63,7 +74,8 @@ export class SkateboardPhysics {
   public heading = 0; // Angle in diagram XY plane (radians)
   public grounded = true;
   public grinding = false;
-  public indieGrabbing = false;
+  public grindingRail: string | null = null;
+  public verticalAir = false;
   public pedaling = false;
   public pedalPhase = 0;
   public onHighDeck = false;
@@ -71,17 +83,34 @@ export class SkateboardPhysics {
   public topSpeedKmh = 0;
   public grindDistanceM = 0;
   public score = 0;
+  public spin180Queued = false;
   public spin360Queued = false;
+  public spin540Queued = false;
+  public frontFlipQueued = false;
   public spinAngle = 0;
   public spinRemaining = 0;
+  public spinRate = 10.5;
+  public frontFlipAngle = 0;
+  public frontFlipRemaining = 0;
+  public flipLift = 0;
   public activeTrick: string | null = null;
   private trickClearTimer = 0;
   private vertCooldown = 0;
-  private grabScoredCurrentAir = false;
+  private railCooldown = 0;
+  private vertAirInward = { x: 0, y: 0 };
   public leanAngle = 0;
 
   private grindTangent = { x: 0, y: 1 };
-  private terrain: CourseTerrain;
+  private activeRail: SuspendedRail | null = null;
+  private railSegIdx = 0;
+  private railT = 0;
+  private railDir: 1 | -1 = 1;
+  private railSpeed = 6.0;
+  private terrain: TerrainLike;
+  public speedMult = 1.0;
+  public popMult = 1.0;
+  public grindMult = 1.0;
+  public railSnapBonus = 0.0;
   private lastSampled = {
     z: 0,
     normal: { x: 0, y: 0, z: 1 },
@@ -92,45 +121,94 @@ export class SkateboardPhysics {
     tangentialAccel: 0,
   };
 
-  constructor(terrain: CourseTerrain) {
+  constructor(terrain: TerrainLike) {
     this.terrain = terrain;
     this.spawnAt('Pipe');
   }
 
-  public setTerrain(terrain: CourseTerrain) {
+  public setTerrain(terrain: TerrainLike) {
     this.terrain = terrain;
+  }
+
+  public spawnAtSnakeStart(offsetX = -1.6) {
+    this.grounded = true;
+    this.grinding = false;
+    this.grindingRail = null;
+    this.activeRail = null;
+    this.verticalAir = false;
+    this.pedaling = false;
+    this.onHighDeck = false;
+    this.airTime = 0;
+    this.spinAngle = 0;
+    this.spinRemaining = 0;
+    this.frontFlipAngle = 0;
+    this.frontFlipRemaining = 0;
+    this.flipLift = 0;
+    this.vertCooldown = 0.4;
+    this.railCooldown = 0.4;
+    this.activeTrick = null;
+    this.trickClearTimer = 0;
+
+    const startY = SNAKE_SPEC.startLineY - 2.0;
+    const startX = SNAKE_SPEC.centerBaseX + offsetX;
+    const s = this.terrain.sampleAt(startX, startY);
+    this.pos = { x: startX, y: startY, z: s.z };
+    this.heading = Math.PI * 0.5; // Facing +Y straight down the snake run
+    this.vel = { x: 0, y: 0, z: 0 };
+    this.lastSampled = {
+      z: s.z,
+      normal: s.normal,
+      surface: s.surface,
+      triangleId: s.triangleId,
+      barycentric: s.barycentric,
+      slopeDeg: s.slopeDeg,
+      tangentialAccel: 0,
+    };
   }
 
   public spawnAt(spawn: SpawnId) {
     this.grounded = true;
     this.grinding = false;
-    this.indieGrabbing = false;
+    this.grindingRail = null;
+    this.activeRail = null;
+    this.verticalAir = false;
     this.pedaling = false;
     this.onHighDeck = false;
     this.airTime = 0;
+    this.spin180Queued = false;
     this.spin360Queued = false;
+    this.spin540Queued = false;
+    this.frontFlipQueued = false;
     this.spinAngle = 0;
     this.spinRemaining = 0;
+    this.spinRate = 10.5;
+    this.frontFlipAngle = 0;
+    this.frontFlipRemaining = 0;
+    this.flipLift = 0;
     this.vertCooldown = 0;
-    this.grabScoredCurrentAir = false;
+    this.railCooldown = 0;
     this.activeTrick = null;
     this.trickClearTimer = 0;
 
     if (spawn === 'Pipe') {
-      // Drop in on the left 20ft U-channel wall aimed across toward the right wall
-      this.pos = { x: 1.05, y: 27.43, z: 7.5 };
+      // Drop in on the left 32ft U-channel wall aimed across toward the right wall
+      this.pos = {
+        x: 2.2,
+        y: COURSE_SPEC.bowlLengthM + (COURSE_SPEC.totalLengthM - COURSE_SPEC.bowlLengthM) * 0.5,
+        z: COURSE_SPEC.highLipZ - 2.5,
+      };
       this.heading = 0;
-      this.vel = { x: 6.4, y: 0.0, z: -4.2 };
+      this.vel = { x: 8.8, y: 0.0, z: -5.4 };
     } else if (spawn === 'Bowl') {
-      // Drop in on the west 10ft radial bowl transition aimed toward bowl center N1 & east wall
-      this.pos = { x: 1.2, y: 9.14, z: 1.8 };
+      // Drop in on the west 16ft radial bowl transition aimed toward bowl center N1 & east wall
+      this.pos = { x: 2.2, y: COURSE_SPEC.bowlLengthM * 0.5, z: COURSE_SPEC.lowLipZ * 0.6 };
       this.heading = 0.25;
-      this.vel = { x: Math.cos(this.heading) * 7.0, y: Math.sin(this.heading) * 7.0, z: -2.4 };
+      this.vel = { x: Math.cos(this.heading) * 9.6, y: Math.sin(this.heading) * 9.6, z: -3.2 };
     } else {
-      // Drop Ledge (N5): U-channel trough aimed south over the 10ft drop-in into the lower bowl
-      this.pos = { x: COURSE_SPEC.halfWidthM, y: 24.5, z: COURSE_SPEC.lowLipZ };
+      // Drop Ledge (N5): U-channel trough aimed south over the 16ft drop-in into the lower bowl
+      this.pos = { x: COURSE_SPEC.halfWidthM, y: COURSE_SPEC.bowlLengthM + 9.0, z: COURSE_SPEC.lowLipZ };
       this.heading = -Math.PI * 0.5;
-      this.vel = { x: 0, y: -8.6, z: 0 };
+      this.vel = { x: 0, y: -11.4, z: 0 };
     }
 
     const s = this.terrain.sampleAt(this.pos.x, this.pos.y);
@@ -146,8 +224,50 @@ export class SkateboardPhysics {
     };
   }
 
+  public queueSpin180() {
+    this.spin180Queued = true;
+  }
+
   public queueSpin360() {
     this.spin360Queued = true;
+  }
+
+  public queueSpin540() {
+    this.spin540Queued = true;
+  }
+
+  public queueFrontFlip() {
+    this.frontFlipQueued = true;
+  }
+
+  public triggerNearBite() {
+    this.score += 250;
+    this.activeTrick = 'NEAR BITE! +250';
+    this.trickClearTimer = 1.6;
+  }
+
+  public setUpgrades(mults: {
+    speedMult: number;
+    popMult: number;
+    grindMult: number;
+    railSnapBonus: number;
+  }) {
+    this.speedMult = mults.speedMult;
+    this.popMult = mults.popMult;
+    this.grindMult = mults.grindMult;
+    this.railSnapBonus = mults.railSnapBonus;
+  }
+
+  public triggerCanPickup(label: string) {
+    this.score += 100;
+    this.activeTrick = `+1 ${label} Can!`;
+    this.trickClearTimer = 1.4;
+  }
+
+  public triggerLetterPickup(char: string, isUpper: boolean) {
+    this.score += isUpper ? 200 : 125;
+    this.activeTrick = isUpper ? `CAPITAL "${char}"! +200` : `lowercase "${char}"! +125`;
+    this.trickClearTimer = 1.5;
   }
 
   public step(
@@ -178,6 +298,9 @@ export class SkateboardPhysics {
     if (this.vertCooldown > 0) {
       this.vertCooldown = Math.max(0, this.vertCooldown - dt);
     }
+    if (this.railCooldown > 0) {
+      this.railCooldown = Math.max(0, this.railCooldown - dt);
+    }
 
     // Responsive arrow steering (grounded & mid-air)
     const steerRate = this.grounded || this.grinding ? 2.85 : 1.7;
@@ -196,39 +319,74 @@ export class SkateboardPhysics {
       }
     }
 
-    // 360° Spin trigger (pops a 360° Ollie if grounded/grinding, or spins immediately in mid-air)
-    const wantsSpin = Boolean(input.spin360Pressed || this.spin360Queued);
-    if (wantsSpin && (this.grounded || this.grinding)) {
-      this.spin360Queued = false;
+    const popForTrick = (popVz: number) => {
       if (this.grinding) {
         this.grinding = false;
-        this.pos.z += 0.16;
+        this.grindingRail = null;
+        this.activeRail = null;
+        this.railCooldown = 0.25;
+        this.pos.z += 0.18;
       }
       this.grounded = false;
       this.onHighDeck = false;
       this.vertCooldown = 0.28;
-      this.grabScoredCurrentAir = false;
-      this.vel.z = Math.max(this.vel.z, 0) + 6.0;
+      this.vel.z = Math.max(this.vel.z, 0) + popVz;
       this.airTime = 0;
-      this.spinRemaining = Math.PI * 2;
-      this.spinAngle = 0;
-      this.activeTrick = '360° Spin';
-      this.trickClearTimer = 1.5;
-      this.score += 360;
       callbacks?.onOllie?.();
-    } else if (wantsSpin && !this.grounded && !this.grinding && this.spinRemaining <= 0.05) {
-      this.spin360Queued = false;
-      this.spinRemaining = Math.PI * 2;
-      this.activeTrick = this.indieGrabbing ? '360° Indie Grab' : '360° Spin';
+    };
+
+    const formatTrickLabel = (base: string) => {
+      return this.verticalAir ? `90° Vert ${base}` : base;
+    };
+
+    // Only 4 moves for both characters: 180°, 360°, 540°, Front Flip
+    const wantsSpin180 = Boolean(input.spin180Pressed || this.spin180Queued);
+    const wantsSpin360 = Boolean(input.spin360Pressed || this.spin360Queued);
+    const wantsSpin540 = Boolean(input.spin540Pressed || this.spin540Queued);
+    const wantsFrontFlip = Boolean(input.frontFlipPressed || this.frontFlipQueued);
+    this.spin180Queued = false;
+    this.spin360Queued = false;
+    this.spin540Queued = false;
+    this.frontFlipQueued = false;
+
+    const triggerSpin = (radians: number, popVz: number, rate: number, label: string, pts: number) => {
+      if (this.grounded || this.grinding) {
+        popForTrick(popVz);
+      } else if (this.spinRemaining > 0.05) {
+        return;
+      }
+      this.spinAngle = 0;
+      this.spinRemaining = radians;
+      this.spinRate = rate;
+      this.activeTrick = formatTrickLabel(label);
       this.trickClearTimer = 1.5;
-      this.score += 360;
-    } else {
-      this.spin360Queued = false;
+      this.score += pts;
+    };
+
+    if (wantsSpin540) {
+      triggerSpin(Math.PI * 3, 7.6 * this.popMult, 13.5, '540° Spin', 540);
+    } else if (wantsSpin360) {
+      triggerSpin(Math.PI * 2, 6.6 * this.popMult, 10.8, '360° Spin', 360);
+    } else if (wantsSpin180) {
+      triggerSpin(Math.PI, 5.8 * this.popMult, 8.8, '180° Spin', 180);
     }
 
-    // Advance airborne 360° spin rotation
+    if (wantsFrontFlip) {
+      if (this.grounded || this.grinding) {
+        popForTrick(7.2 * this.popMult);
+      }
+      if (this.frontFlipRemaining <= 0.05) {
+        this.frontFlipAngle = 0;
+        this.frontFlipRemaining = Math.PI * 2;
+        this.activeTrick = formatTrickLabel('Front Flip');
+        this.trickClearTimer = 1.5;
+        this.score += 400;
+      }
+    }
+
+    // Advance airborne yaw spin (180° / 360° / 540°)
     if (!this.grounded && !this.grinding && this.spinRemaining > 0) {
-      const spinStep = Math.min(this.spinRemaining, 10.5 * dt);
+      const spinStep = Math.min(this.spinRemaining, this.spinRate * dt);
       this.spinAngle += spinStep;
       this.spinRemaining -= spinStep;
       if (this.spinRemaining <= 0.001) {
@@ -240,27 +398,136 @@ export class SkateboardPhysics {
       this.spinRemaining = 0;
     }
 
-    // Indie Grab while airborne
-    if (!this.grounded && !this.grinding && input.indieGrabHeld) {
-      this.indieGrabbing = true;
-      if (!this.grabScoredCurrentAir) {
-        this.grabScoredCurrentAir = true;
-        this.score += 150;
+    // Advance airborne forward somersault (Front Flip = -2π around local +X right axis)
+    if (!this.grounded && !this.grinding && this.frontFlipRemaining > 0) {
+      const flipStep = Math.min(this.frontFlipRemaining, 9.6 * dt);
+      this.frontFlipAngle -= flipStep;
+      this.frontFlipRemaining -= flipStep;
+      if (this.frontFlipRemaining <= 0.001) {
+        this.frontFlipAngle = 0;
+        this.frontFlipRemaining = 0;
       }
-      this.score += 240 * dt;
-      this.activeTrick = this.spinRemaining > 0.1 ? '360° Indie Grab' : 'Indie Grab';
-      this.trickClearTimer = 1.2;
-    } else {
-      this.indieGrabbing = false;
+    } else if (this.grounded || this.grinding) {
+      this.frontFlipAngle = 0;
+      this.frontFlipRemaining = 0;
     }
+
+    // Smooth center-of-mass tuck lift during Front Flip so flips never dip into the ramp
+    this.flipLift =
+      this.frontFlipRemaining > 0
+        ? Math.sin((1 - this.frontFlipRemaining / (Math.PI * 2)) * Math.PI) * 0.62
+        : 0;
 
     const sample = this.terrain.sampleAt(this.pos.x, this.pos.y);
 
-    // Coping / Ledge Grind Mode while holding Grind near any lip
+    // 1. Active Suspended Rail Grind progression (Halo, Skybridge, Center Spine)
+    if (this.grinding && this.activeRail) {
+      this.pedaling = false;
+      this.verticalAir = false;
+      if (!input.grindHeld && input.brake) {
+        this.grinding = false;
+        this.grindingRail = null;
+        this.activeRail = null;
+        this.railCooldown = 0.25;
+        this.grounded = false;
+        this.vel.z = 3.2;
+      } else {
+        const rail = this.activeRail;
+        const pushAccel = (input.push ? 5.6 : input.brake ? -8.5 : 0.65) * (input.brake ? 1 : this.grindMult);
+        this.railSpeed = Math.max(3.8, Math.min(13.5 * this.grindMult, this.railSpeed + pushAccel * dt));
+        let remain = this.railSpeed * dt;
+        let exitedEnd = false;
+
+        while (remain > 0) {
+          const a = rail.points[this.railSegIdx];
+          const b = rail.points[this.railSegIdx + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dz = b.z - a.z;
+          const segLen = Math.hypot(dx, dy, dz) || 1;
+          const dtSeg = remain / segLen;
+
+          if (this.railDir === 1) {
+            if (this.railT + dtSeg <= 1) {
+              this.railT += dtSeg;
+              remain = 0;
+            } else {
+              remain -= (1 - this.railT) * segLen;
+              if (this.railSegIdx < rail.points.length - 2) {
+                this.railSegIdx += 1;
+                this.railT = 0;
+              } else {
+                this.railT = 1;
+                exitedEnd = true;
+                remain = 0;
+              }
+            }
+          } else {
+            if (this.railT - dtSeg >= 0) {
+              this.railT -= dtSeg;
+              remain = 0;
+            } else {
+              remain -= this.railT * segLen;
+              if (this.railSegIdx > 0) {
+                this.railSegIdx -= 1;
+                this.railT = 1;
+              } else {
+                this.railT = 0;
+                exitedEnd = true;
+                remain = 0;
+              }
+            }
+          }
+        }
+
+        const a = rail.points[this.railSegIdx];
+        const b = rail.points[this.railSegIdx + 1];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dz = b.z - a.z;
+        const segLen = Math.hypot(dx, dy, dz) || 1;
+        const tx = (dx / segLen) * this.railDir;
+        const ty = (dy / segLen) * this.railDir;
+        const tz = (dz / segLen) * this.railDir;
+
+        this.pos.x = a.x + dx * this.railT;
+        this.pos.y = a.y + dy * this.railT;
+        this.pos.z = a.z + dz * this.railT + rail.radius + 0.02;
+        this.vel.x = tx * this.railSpeed;
+        this.vel.y = ty * this.railSpeed;
+        this.vel.z = tz * this.railSpeed;
+        this.heading = Math.atan2(ty, tx);
+
+        this.grindDistanceM += this.railSpeed * dt;
+        this.score += this.railSpeed * dt * 38 * this.grindMult;
+        this.activeTrick = rail.trickName;
+        this.trickClearTimer = 0.9;
+        callbacks?.onGrindTick?.(this.railSpeed);
+        this.updateSpeedRecord();
+
+        if (exitedEnd) {
+          this.grinding = false;
+          this.grindingRail = null;
+          this.activeRail = null;
+          this.railCooldown = 0.35;
+          this.grounded = false;
+          this.vel.z = Math.max(this.vel.z, 4.8);
+          this.activeTrick = 'Auto-Ollie Rail';
+          this.trickClearTimer = 1.25;
+          this.score += 160;
+          callbacks?.onOllie?.();
+        }
+        return;
+      }
+    }
+
+    // 2. Coping / Ledge Grind Mode while holding Grind near any rim lip
     if (this.grinding) {
       this.pedaling = false;
+      this.verticalAir = false;
       if (!input.grindHeld || (!sample.nearLip && Math.abs(this.pos.y - COURSE_SPEC.bowlLengthM) > 1.1)) {
         this.grinding = false;
+        this.grindingRail = null;
         this.grounded = false;
         this.vel.z = Math.max(this.vel.z, 2.2);
       } else {
@@ -286,7 +553,44 @@ export class SkateboardPhysics {
       }
     }
 
-    // Snap onto Coping Grind when holding Grind near a coping lip or 10ft drop ledge
+    // 3. Snap onto a Suspended Rail (generous when holding Grind, tight auto-catch when descending past rail above 7 ft wall)
+    if (!this.grinding && this.railCooldown <= 0 && !this.grounded) {
+      const snapRadius = input.grindHeld
+        ? 1.35 + this.railSnapBonus
+        : this.vel.z < 1.2 && !input.brake
+          ? 0.68 + this.railSnapBonus * 0.6
+          : 0;
+      if (snapRadius > 0) {
+        const railHit = findNearestSuspendedRail(this.pos.x, this.pos.y, this.pos.z, snapRadius);
+        if (railHit) {
+          this.activeRail = railHit.rail;
+          this.railSegIdx = railHit.segmentIndex;
+          this.railT = railHit.t;
+          const dot =
+            this.vel.x * railHit.tangent.x +
+            this.vel.y * railHit.tangent.y +
+            Math.cos(this.heading) * railHit.tangent.x * 0.5 +
+            Math.sin(this.heading) * railHit.tangent.y * 0.5;
+          this.railDir = dot >= 0 ? 1 : -1;
+          this.railSpeed = Math.max(5.8, Math.hypot(this.vel.x, this.vel.y));
+          this.grinding = true;
+          this.grindingRail = railHit.rail.label;
+          this.verticalAir = false;
+          this.grounded = false;
+          this.pedaling = false;
+          this.pos.x = railHit.point.x;
+          this.pos.y = railHit.point.y;
+          this.pos.z = railHit.point.z + railHit.rail.radius + 0.02;
+          this.activeTrick = railHit.rail.trickName;
+          this.trickClearTimer = 1.2;
+          this.score += 220;
+          callbacks?.onGrindTick?.(this.railSpeed);
+          return;
+        }
+      }
+    }
+
+    // 4. Snap onto Coping Grind when holding Grind near a coping lip or 10ft drop ledge
     if (input.grindHeld && !this.grinding && (sample.nearLip || Math.abs(this.pos.y - COURSE_SPEC.bowlLengthM) < 0.75)) {
       const ix = sample.nearLip ? sample.lipInward.x : 0;
       const iy = sample.nearLip ? sample.lipInward.y : -1;
@@ -299,6 +603,9 @@ export class SkateboardPhysics {
       const len = Math.hypot(tx, ty) || 1;
       this.grindTangent = { x: tx / len, y: ty / len };
       this.grinding = true;
+      this.grindingRail = 'Bowl Coping';
+      this.activeRail = null;
+      this.verticalAir = false;
       this.grounded = false;
       this.pedaling = false;
       this.activeTrick = 'Coping Grind';
@@ -328,7 +635,7 @@ export class SkateboardPhysics {
       const speed = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
 
       // Auto-Pedal Cruise: continuously pedals forward when not braking so arrow steering feels effortless
-      const targetAutoSpeed = 8.4;
+      const targetAutoSpeed = 11.5 * this.speedMult;
       const autoPedaling = !input.brake && (input.push || speed < targetAutoSpeed);
       this.pedaling = !input.brake && !sample.onTransition && (speed < targetAutoSpeed + 0.6 || input.push);
       if (this.pedaling) {
@@ -337,10 +644,12 @@ export class SkateboardPhysics {
 
       let pumpBoost = 0;
       if (input.push) {
-        pumpBoost = sample.onTransition ? 14.5 : 11.2;
+        pumpBoost = (sample.onTransition ? 17.2 : 13.2) * this.speedMult;
       } else if (autoPedaling) {
         // Gentle automatic push up to targetAutoSpeed, plus steady light pump on transitions
-        pumpBoost = sample.onTransition ? 7.2 : Math.min(9.0, Math.max(2.2, (targetAutoSpeed - speed) * 3.8));
+        pumpBoost = sample.onTransition
+          ? 9.5 * this.speedMult
+          : Math.min(10.5 * this.speedMult, Math.max(2.6, (targetAutoSpeed - speed) * 4.0));
       }
       const brakeDecel = input.brake ? 12.0 : 0;
 
@@ -426,82 +735,107 @@ export class SkateboardPhysics {
       const nextSample = this.terrain.sampleAt(this.pos.x, this.pos.y);
       const vSpeed = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
 
-      // Check pass-through across the central 10ft drop-in ledge (N5)
+      // Check pass-through across the central 10ft drop-in ledge (N5) (park only)
+      const isSnake = Boolean(this.terrain.isSnakeRun);
       const crossingDropSouth =
+        !isSnake &&
         prevY >= COURSE_SPEC.bowlLengthM &&
         this.pos.y < COURSE_SPEC.bowlLengthM &&
         Math.abs(this.pos.x - COURSE_SPEC.halfWidthM) <= COURSE_SPEC.pipeTroughHalfWidthM + 0.35;
 
       // Check crossing from upper wall edge south over the step down into the lower bowl
-      const droppingOffStep = this.pos.z - nextSample.z > 0.14 && vSpeed > 2.0;
+      const droppingOffStep = !isSnake && this.pos.z - nextSample.z > 0.1 && vSpeed > 1.6;
 
-      // AUTOMATIC OLLIE LAUNCH off all ramp & bowl coping edges
-      const lipSrc = sample.nearLip ? sample : nextSample.nearLip ? nextSample : null;
-      const leavingBowlEdge = sample.inBowl && !nextSample.inBowl && !crossingDropSouth;
-      const leavingPipeEdge = sample.inHalfPipe && !nextSample.inHalfPipe && !crossingDropSouth;
+      // PERFECT-ANGLE AUTO-OLLIE LAUNCH off every ramp, bowl, coping, and drop edge
+      const lipSrc = !isSnake && (sample.nearLip ? sample : nextSample.nearLip ? nextSample : null);
+      const leavingBowlEdge = !isSnake && sample.inBowl && !nextSample.inBowl && !crossingDropSouth;
+      const leavingPipeEdge = !isSnake && sample.inHalfPipe && !nextSample.inHalfPipe && !crossingDropSouth;
 
       let launchedVert = false;
       if (this.vertCooldown <= 0 && !crossingDropSouth && (lipSrc || leavingBowlEdge || leavingPipeEdge)) {
-        const inX = lipSrc
-          ? lipSrc.lipInward.x
-          : prevX < COURSE_SPEC.halfWidthM
-            ? 1
-            : -1;
-        const inY = lipSrc
-          ? lipSrc.lipInward.y
-          : prevY < COURSE_SPEC.bowlLengthM * 0.5
-            ? 1
-            : -1;
+        const isPipeLaunch = Boolean(sample.inHalfPipe || nextSample.inHalfPipe);
+        let inX: number;
+        let inY: number;
+        if (!isPipeLaunch) {
+          // Exact inward normal from bowl SDF for perfect 90° perpendicular angle even on rounded corners
+          const sdf = evalBowlSDF(prevX, prevY);
+          inX = -sdf.outX;
+          inY = -sdf.outY;
+        } else if (lipSrc) {
+          inX = lipSrc.lipInward.x;
+          inY = lipSrc.lipInward.y;
+        } else {
+          inX = prevX < COURSE_SPEC.halfWidthM ? 1 : -1;
+          inY = 0;
+        }
         const outX = -inX;
         const outY = -inY;
         const vOut = this.vel.x * outX + this.vel.y * outY;
 
-        if ((vOut > 1.4 || this.vel.z > 0.65) && vSpeed > 2.0) {
-          // Auto-Ollie vertical pop off the coping lip!
-          const launchVz = Math.max(5.8, Math.min(12.5, 4.6 + vSpeed * 0.65));
-          const pullBack = Math.max(vOut * 1.18, 1.4);
-          this.vel.x -= outX * pullBack;
-          this.vel.y -= outY * pullBack;
-          this.vel.z = launchVz;
-
-          this.pos.x = THREE.MathUtils.clamp(prevX + inX * 0.24, 0.25, COURSE_SPEC.widthM - 0.25);
-          this.pos.y = THREE.MathUtils.clamp(prevY + inY * 0.24, 0.25, COURSE_SPEC.totalLengthM - 0.25);
-          this.pos.z = Math.max(sample.z, nextSample.z) + 0.16;
+        if ((vOut > 1.0 || this.vel.z > 0.45) && vSpeed > 1.6) {
+          if (isPipeLaunch) {
+            // Perfect half-pipe vert launch angle angled cleanly back over the transition
+            const launchVz = Math.max(8.6, Math.min(16.0, 6.2 + vSpeed * 0.72)) * this.popMult;
+            const pullBack = Math.max(vOut * 1.15, 2.2);
+            this.vel.x = (this.vel.x - outX * pullBack) * 0.85;
+            this.vel.y = (this.vel.y - outY * pullBack) * 0.85;
+            this.vel.z = launchVz;
+            this.heading = Math.atan2(inY || this.vel.y, inX || this.vel.x);
+            this.pos.x = THREE.MathUtils.clamp(prevX + inX * 0.28, 0.28, COURSE_SPEC.widthM - 0.28);
+            this.pos.y = THREE.MathUtils.clamp(prevY + inY * 0.28, 0.28, COURSE_SPEC.totalLengthM - 0.28);
+            this.verticalAir = false;
+            this.activeTrick = 'Auto-Ollie Vert';
+          } else {
+            // Perfect 90° perpendicular Auto-Ollie off bowl rim clearing the 7 ft brick backboard wall!
+            const launchVz = Math.max(9.6, Math.min(15.6, 7.6 + vSpeed * 0.65)) * this.popMult;
+            this.vel.x = inX * 0.12;
+            this.vel.y = inY * 0.12;
+            this.vel.z = launchVz;
+            this.vertAirInward = { x: inX, y: inY };
+            this.verticalAir = true;
+            this.heading = Math.atan2(inY, inX);
+            this.pos.x = THREE.MathUtils.clamp(prevX + inX * 0.12, -COURSE_SPEC.deckPadM + 0.45, COURSE_SPEC.widthM + COURSE_SPEC.deckPadM - 0.45);
+            this.pos.y = THREE.MathUtils.clamp(prevY + inY * 0.12, -COURSE_SPEC.deckPadM + 0.45, COURSE_SPEC.bowlLengthM - 0.35);
+            this.activeTrick = 'Auto-Ollie 90° Vert';
+          }
+          this.pos.z = Math.max(sample.z, nextSample.z) + 0.18;
 
           this.grounded = false;
           this.pedaling = false;
           this.airTime = 0;
-          this.grabScoredCurrentAir = false;
-          this.vertCooldown = 0.35;
-          this.activeTrick = sample.inHalfPipe || nextSample.inHalfPipe ? 'Auto-Ollie Vert' : 'Auto-Ollie Bowl';
-          this.trickClearTimer = 1.35;
-          this.score += 180;
+          this.vertCooldown = 0.32;
+          this.trickClearTimer = 1.45;
+          this.score += isPipeLaunch ? 180 : 220;
           callbacks?.onOllie?.();
           launchedVert = true;
         }
       }
 
       if (!launchedVert) {
-        if (crossingDropSouth && vSpeed > 2.2) {
-          // Auto-Ollie launch when blasting off the 10ft drop ledge into the sunken bowl!
+        if (crossingDropSouth && vSpeed > 1.6) {
+          // Perfect 45° forward transfer Auto-Ollie down the 16 ft drop ledge into the bowl
+          const fwdSpeed = Math.max(5.8, Math.min(13.5, vSpeed * 0.9));
+          this.vel.x *= 0.25;
+          this.vel.y = -fwdSpeed;
+          this.vel.z = Math.max(5.4, 4.2 + fwdSpeed * 0.32);
+          this.heading = -Math.PI * 0.5;
           this.grounded = false;
           this.pedaling = false;
           this.airTime = 0;
-          this.grabScoredCurrentAir = false;
-          this.vertCooldown = 0.35;
-          this.vel.z = Math.max(this.vel.z, 3.8 + vSpeed * 0.24);
+          this.vertCooldown = 0.32;
           this.activeTrick = 'Auto-Ollie Ledge';
           this.trickClearTimer = 1.3;
-          this.score += 180;
+          this.score += 190;
           callbacks?.onOllie?.();
         } else if (droppingOffStep) {
+          // Clean Auto-Ollie arc off any step/deck discontinuity
+          const hSpeed = Math.hypot(this.vel.x, this.vel.y);
+          this.vel.z = Math.max(4.5, 3.4 + hSpeed * 0.28);
           this.grounded = false;
           this.pedaling = false;
           this.airTime = 0;
-          this.grabScoredCurrentAir = false;
           this.vertCooldown = 0.25;
-          this.vel.z = Math.max(this.vel.z, 3.2 + vSpeed * 0.22);
-          this.activeTrick = 'Auto-Ollie Drop';
+          this.activeTrick = 'Auto-Ollie Edge';
           this.trickClearTimer = 1.2;
           this.score += 160;
           callbacks?.onOllie?.();
@@ -524,9 +858,7 @@ export class SkateboardPhysics {
     if (!this.grounded && !this.grinding) {
       this.pedaling = false;
       this.airTime += dt;
-      // Slight aerodynamic float when holding Indie Grab tuck
-      const gravEff = this.indieGrabbing ? GRAVITY * 0.92 : GRAVITY;
-      this.vel.z -= gravEff * dt;
+      this.vel.z -= GRAVITY * dt;
 
       const speed = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
       if (speed > 0.1) {
@@ -535,6 +867,36 @@ export class SkateboardPhysics {
         this.vel.x *= scale;
         this.vel.y *= scale;
         this.vel.z *= scale;
+      }
+
+      // Open vertical air at 90° perpendicular once outside the bowl rim in midair (park only)
+      if (!this.terrain.isSnakeRun && this.pos.y < COURSE_SPEC.bowlLengthM - 0.35) {
+        const sdf = evalBowlSDF(this.pos.x, this.pos.y);
+        if (sdf.dFromLip <= 0.14) {
+          if (!this.verticalAir) {
+            this.verticalAir = true;
+            this.vertAirInward = { x: -sdf.outX, y: -sdf.outY };
+            this.activeTrick = '90° Vert Air';
+            this.trickClearTimer = 1.35;
+          }
+          // Stop outward horizontal drift so flight rises/drops strictly 90° perpendicular to the rim
+          const vOut = this.vel.x * sdf.outX + this.vel.y * sdf.outY;
+          if (vOut > 0) {
+            this.vel.x -= vOut * sdf.outX;
+            this.vel.y -= vOut * sdf.outY;
+          }
+          const damp = Math.exp(-9.0 * dt);
+          this.vel.x *= damp;
+          this.vel.y *= damp;
+        }
+
+        // Smooth inward re-entry into the bowl transition when descending below the 7 ft brick wall cap
+        if (this.verticalAir && this.vel.z < 0 && this.pos.z < COURSE_SPEC.brickWallTopZ + 0.4 && sdf.dFromLip < 0.55) {
+          const inX = this.vertAirInward.x || -sdf.outX;
+          const inY = this.vertAirInward.y || -sdf.outY;
+          this.pos.x += inX * dt * 2.2;
+          this.pos.y += inY * dt * 2.2;
+        }
       }
 
       this.pos.x += this.vel.x * dt;
@@ -548,8 +910,7 @@ export class SkateboardPhysics {
         const impactVz = Math.abs(this.vel.z);
         this.pos.z = nextSample.z;
         this.grounded = true;
-        this.indieGrabbing = false;
-        this.grabScoredCurrentAir = false;
+        this.verticalAir = false;
         this.onHighDeck = nextSample.surface === 'deck';
 
         const landNormal = nextSample.normal;
@@ -584,22 +945,87 @@ export class SkateboardPhysics {
   }
 
   private clampBounds() {
+    if (this.terrain.isSnakeRun) {
+      const minY = SNAKE_SPEC.startBowlCenterY - SNAKE_SPEC.startBowlRadius + 0.8;
+      const maxY = SNAKE_SPEC.finishBowlCenterY + SNAKE_SPEC.finishBowlRadius - 0.8;
+      if (this.pos.y < minY) {
+        this.pos.y = minY;
+        this.vel.y = Math.abs(this.vel.y) * 0.45;
+      } else if (this.pos.y > maxY) {
+        this.pos.y = maxY;
+        this.vel.y = -Math.abs(this.vel.y) * 0.45;
+      }
+
+      // Inside end bowls allow full bowl radius; inside chute hug banked walls cleanly
+      const dStart = Math.hypot(this.pos.x - SNAKE_SPEC.centerBaseX, this.pos.y - SNAKE_SPEC.startBowlCenterY);
+      const dFinish = Math.hypot(this.pos.x - SNAKE_SPEC.centerBaseX, this.pos.y - SNAKE_SPEC.finishBowlCenterY);
+      if (this.pos.y <= SNAKE_SPEC.startBowlCenterY + 5.0 && dStart <= SNAKE_SPEC.startBowlRadius + 1.2) {
+        const maxR = SNAKE_SPEC.startBowlRadius - 0.7;
+        if (dStart > maxR) {
+          const nx = (this.pos.x - SNAKE_SPEC.centerBaseX) / dStart;
+          const ny = (this.pos.y - SNAKE_SPEC.startBowlCenterY) / dStart;
+          this.pos.x = SNAKE_SPEC.centerBaseX + nx * maxR;
+          this.pos.y = SNAKE_SPEC.startBowlCenterY + ny * maxR;
+          const vOut = this.vel.x * nx + this.vel.y * ny;
+          if (vOut > 0) {
+            this.vel.x -= vOut * nx * 1.3;
+            this.vel.y -= vOut * ny * 1.3;
+          }
+        }
+        return;
+      }
+      if (this.pos.y >= SNAKE_SPEC.finishBowlCenterY - 5.0 && dFinish <= SNAKE_SPEC.finishBowlRadius + 1.2) {
+        const maxR = SNAKE_SPEC.finishBowlRadius - 0.7;
+        if (dFinish > maxR) {
+          const nx = (this.pos.x - SNAKE_SPEC.centerBaseX) / dFinish;
+          const ny = (this.pos.y - SNAKE_SPEC.finishBowlCenterY) / dFinish;
+          this.pos.x = SNAKE_SPEC.centerBaseX + nx * maxR;
+          this.pos.y = SNAKE_SPEC.finishBowlCenterY + ny * maxR;
+          const vOut = this.vel.x * nx + this.vel.y * ny;
+          if (vOut > 0) {
+            this.vel.x -= vOut * nx * 1.3;
+            this.vel.y -= vOut * ny * 1.3;
+          }
+        }
+        return;
+      }
+
+      // Chute side walls
+      const cx = getSnakeCenterX(this.pos.y);
+      const maxOffset = SNAKE_SPEC.chuteHalfWidth + 0.3;
+      const dx = this.pos.x - cx;
+      if (dx < -maxOffset) {
+        this.pos.x = cx - maxOffset;
+        this.vel.x = Math.abs(this.vel.x) * 0.45 + 0.8;
+      } else if (dx > maxOffset) {
+        this.pos.x = cx + maxOffset;
+        this.vel.x = -Math.abs(this.vel.x) * 0.45 - 0.8;
+      }
+      return;
+    }
+
     const pad = COURSE_SPEC.deckPadM - 0.15;
-    const minX = -pad;
-    const maxX = COURSE_SPEC.widthM + pad;
-    const minY = -pad;
+    const inBowlSection = this.pos.y < COURSE_SPEC.bowlLengthM;
+    // Below the 7 ft brick backboard cap, the enclosed brick wall inner face acts as a solid rebound barrier
+    const brickClearance =
+      inBowlSection && this.pos.z < COURSE_SPEC.brickWallTopZ
+        ? COURSE_SPEC.brickWallThicknessM + 0.18
+        : 0;
+    const minX = -pad + brickClearance;
+    const maxX = COURSE_SPEC.widthM + pad - brickClearance;
+    const minY = -pad + brickClearance;
     const maxY = COURSE_SPEC.totalLengthM + pad;
 
     if (this.pos.x < minX) {
       this.pos.x = minX;
-      this.vel.x = Math.abs(this.vel.x) * 0.55;
+      this.vel.x = Math.abs(this.vel.x) * (brickClearance > 0 ? 0.42 : 0.55);
     } else if (this.pos.x > maxX) {
       this.pos.x = maxX;
-      this.vel.x = -Math.abs(this.vel.x) * 0.55;
+      this.vel.x = -Math.abs(this.vel.x) * (brickClearance > 0 ? 0.42 : 0.55);
     }
     if (this.pos.y < minY) {
       this.pos.y = minY;
-      this.vel.y = Math.abs(this.vel.y) * 0.55;
+      this.vel.y = Math.abs(this.vel.y) * (brickClearance > 0 ? 0.42 : 0.55);
     } else if (this.pos.y > maxY) {
       this.pos.y = maxY;
       this.vel.y = -Math.abs(this.vel.y) * 0.55;
@@ -659,7 +1085,8 @@ export class SkateboardPhysics {
       tangentialAccelMs2: this.lastSampled.tangentialAccel,
       grounded: this.grounded,
       grinding: this.grinding,
-      indieGrabbing: this.indieGrabbing,
+      grindingRail: this.grindingRail,
+      verticalAir: this.verticalAir,
       pedaling: this.pedaling,
       onHighDeck: this.onHighDeck,
       inTunnel: false,

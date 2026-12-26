@@ -192,15 +192,15 @@ export function EngineeringDrawer({
               <div className="grid grid-cols-2 gap-2 text-xs font-mono-tabular">
                 <div className="rounded bg-[#05121e] border border-cyan-400/15 px-2.5 py-2">
                   <div className="text-cyan-300/70 text-[11px]">Half-Pipe (W × L × H)</div>
-                  <div className="text-white mt-0.5">45 × 60 × 20 ft</div>
+                  <div className="text-white mt-0.5">{COURSE_SPEC.widthFt} × {COURSE_SPEC.sectionLengthFt} × {COURSE_SPEC.pipeHeightFt} ft</div>
                 </div>
                 <div className="rounded bg-[#05121e] border border-cyan-400/15 px-2.5 py-2">
                   <div className="text-cyan-300/70 text-[11px]">Bowl (W × L × Depth)</div>
-                  <div className="text-white mt-0.5">45 × 60 × 10 ft</div>
+                  <div className="text-white mt-0.5">{COURSE_SPEC.widthFt} × {COURSE_SPEC.sectionLengthFt} × {COURSE_SPEC.bowlDepthFt} ft</div>
                 </div>
                 <div className="rounded bg-[#05121e] border border-cyan-400/15 px-2.5 py-2">
                   <div className="text-cyan-300/70 text-[11px]">Peak Lip / Drop</div>
-                  <div className="text-white mt-0.5">30 ft (9.14 m) / 10 ft</div>
+                  <div className="text-white mt-0.5">{COURSE_SPEC.highLipFt} ft ({COURSE_SPEC.highLipZ.toFixed(2)} m) / {COURSE_SPEC.bowlDepthFt} ft</div>
                 </div>
                 <div className="rounded bg-[#05121e] border border-cyan-400/15 px-2.5 py-2">
                   <div className="text-cyan-300/70 text-[11px]">Skater Height</div>
@@ -208,7 +208,7 @@ export function EngineeringDrawer({
                 </div>
               </div>
 
-              <div className="pt-1 grid grid-cols-3 gap-2">
+                <div className="pt-1 grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => onSpawn('Pipe')}
@@ -228,7 +228,7 @@ export function EngineeringDrawer({
                   onClick={() => onSpawn('Ledge')}
                   className="px-2.5 py-2 text-xs font-medium rounded-lg bg-[#05121e] border border-cyan-400/30 text-cyan-100 hover:border-cyan-300 transition-colors"
                 >
-                  10ft Ledge
+                  {COURSE_SPEC.bowlDepthFt}ft Ledge
                 </button>
               </div>
             </section>
@@ -238,7 +238,7 @@ export function EngineeringDrawer({
             <section className="rounded-lg border border-cyan-400/25 bg-[#081d30] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-xs font-semibold text-cyan-200">
-                  01. 20 ft Half-Pipe Transition Profile
+                  01. {COURSE_SPEC.pipeHeightFt} ft Half-Pipe Transition Profile
                 </h3>
                 <div className="flex items-center gap-1 p-0.5 rounded bg-[#05121e] border border-cyan-400/20">
                   <button

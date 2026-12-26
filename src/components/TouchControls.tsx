@@ -17,16 +17,20 @@ export function TouchControls({ visible, dockExpanded, inputRef }: TouchControls
     left: boolean;
     right: boolean;
     grindHeld: boolean;
-    indieGrabHeld: boolean;
-    spinFlash: boolean;
+    m180Flash: boolean;
+    m360Flash: boolean;
+    m540Flash: boolean;
+    flipFlash: boolean;
   }>({
     push: false,
     brake: false,
     left: false,
     right: false,
     grindHeld: false,
-    indieGrabHeld: false,
-    spinFlash: false,
+    m180Flash: false,
+    m360Flash: false,
+    m540Flash: false,
+    flipFlash: false,
   });
 
   if (!visible) return null;
@@ -41,16 +45,14 @@ export function TouchControls({ visible, dockExpanded, inputRef }: TouchControls
     setActive((prev) => (prev.grindHeld === down ? prev : { ...prev, grindHeld: down }));
   };
 
-  const setIndieGrab = (down: boolean) => {
-    inputRef.current.indieGrabHeld = down;
-    setActive((prev) => (prev.indieGrabHeld === down ? prev : { ...prev, indieGrabHeld: down }));
-  };
-
-  const trigger360 = () => {
-    inputRef.current.spin360Pressed = true;
-    setActive((prev) => ({ ...prev, spinFlash: true }));
+  const triggerMove = (
+    inputKey: 'spin180Pressed' | 'spin360Pressed' | 'spin540Pressed' | 'frontFlipPressed',
+    flashKey: 'm180Flash' | 'm360Flash' | 'm540Flash' | 'flipFlash',
+  ) => {
+    inputRef.current[inputKey] = true;
+    setActive((prev) => ({ ...prev, [flashKey]: true }));
     window.setTimeout(() => {
-      setActive((prev) => ({ ...prev, spinFlash: false }));
+      setActive((prev) => ({ ...prev, [flashKey]: false }));
     }, 180);
   };
 
@@ -138,14 +140,77 @@ export function TouchControls({ visible, dockExpanded, inputRef }: TouchControls
         </button>
       </div>
 
-      {/* Condensed Right Action Cluster: Grind Coping + 360 + Indie Grab */}
+      {/* Condensed Right Action Cluster: 4 Core Moves (180°, 360°, 540°, Front Flip) + Grind Rail */}
       <div
         aria-label="Touchscreen trick controls"
         className={`pointer-events-auto absolute ${bottomOffset} right-3 flex flex-col items-end gap-1 touch-none select-none`}
       >
+        <div className="grid grid-cols-2 gap-1 w-full">
+          <button
+            type="button"
+            aria-label="180 Spin"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              triggerMove('spin180Pressed', 'm180Flash');
+            }}
+            className={`h-10 px-3 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
+              active.m180Flash
+                ? 'bg-cyan-300 border-white text-slate-950'
+                : 'bg-[#0b2740]/95 border-cyan-400/50 text-cyan-100 hover:bg-cyan-400/20'
+            }`}
+          >
+            180°
+          </button>
+          <button
+            type="button"
+            aria-label="360 Spin"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              triggerMove('spin360Pressed', 'm360Flash');
+            }}
+            className={`h-10 px-3 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
+              active.m360Flash
+                ? 'bg-cyan-300 border-white text-slate-950'
+                : 'bg-[#0b2740]/95 border-cyan-400/50 text-cyan-100 hover:bg-cyan-400/20'
+            }`}
+          >
+            360°
+          </button>
+          <button
+            type="button"
+            aria-label="540 Spin"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              triggerMove('spin540Pressed', 'm540Flash');
+            }}
+            className={`h-10 px-3 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
+              active.m540Flash
+                ? 'bg-amber-300 border-white text-slate-950'
+                : 'bg-amber-500 border-amber-400 text-slate-950 hover:bg-amber-400'
+            }`}
+          >
+            540°
+          </button>
+          <button
+            type="button"
+            aria-label="Front Flip"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              triggerMove('frontFlipPressed', 'flipFlash');
+            }}
+            className={`h-10 px-3 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
+              active.flipFlash
+                ? 'bg-pink-300 border-white text-slate-950'
+                : 'bg-pink-500 border-pink-400 text-slate-950 hover:bg-pink-400'
+            }`}
+          >
+            Front Flip
+          </button>
+        </div>
+
         <button
           type="button"
-          aria-label="Grind coping"
+          aria-label="Grind rail"
           onPointerDown={(e) => {
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -160,46 +225,8 @@ export function TouchControls({ visible, dockExpanded, inputRef }: TouchControls
               : 'bg-[#071828]/92 border-cyan-400/35 text-cyan-100 hover:border-cyan-300'
           }`}
         >
-          Grind Coping
+          Grind Rail
         </button>
-
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="360 Spin"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              trigger360();
-            }}
-            className={`w-14 h-11 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
-              active.spinFlash
-                ? 'bg-cyan-300 border-white text-slate-950'
-                : 'bg-[#0b2740]/95 border-cyan-400/60 text-cyan-200 hover:bg-cyan-400/20'
-            }`}
-          >
-            360
-          </button>
-
-          <button
-            type="button"
-            aria-label="Indie Grab"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setIndieGrab(true);
-            }}
-            onPointerUp={() => setIndieGrab(false)}
-            onPointerCancel={() => setIndieGrab(false)}
-            onLostPointerCapture={() => setIndieGrab(false)}
-            className={`px-3 h-11 rounded-lg border font-display text-xs font-bold transition-colors whitespace-nowrap ${
-              active.indieGrabHeld
-                ? 'bg-amber-300 border-white text-slate-950'
-                : 'bg-amber-500 border-amber-400 text-slate-950 hover:bg-amber-400'
-            }`}
-          >
-            Indie Grab
-          </button>
-        </div>
       </div>
     </div>
   );
